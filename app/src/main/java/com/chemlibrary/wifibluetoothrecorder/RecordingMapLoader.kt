@@ -15,7 +15,13 @@ internal enum class RecordingTab(@StringRes val label: Int, val type: String? = 
 }
 
 /** Loads map and tab data off the main thread and delivers results on the main thread. */
-internal class RecordingMapLoader(context: Context, private val recordingId: Long) {
+internal class RecordingMapLoader(
+    context: Context,
+    private val recordingId: Long,
+    private val readGroups: (Context, Long, String) -> List<SignalGroup> = { app, id, type ->
+        RecordingStore.get(app).groups(id, type)
+    }
+) {
     data class GroupSelection(val type: String, val key: String)
     data class MapData(val recording: Recording, val points: List<GeoPoint>)
     data class TabData(val groups: List<SignalGroup>, val vendors: MacVendors?)
@@ -23,11 +29,13 @@ internal class RecordingMapLoader(context: Context, private val recordingId: Lon
     private val app = context.applicationContext
     private val worker = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var tabVersion = 0
-    private var closed = false
+    // The main thread updates these values and the worker checks them before reading.
+    @Volatile private var tabVersion = 0
+    @Volatile private var closed = false
 
     fun loadMap(group: GroupSelection?, onResult: (Result<MapData>) -> Unit) {
-        read(onResult) { database ->
+        read(onResult) {
+            val database = RecordingStore.get(app)
             val recording = database.recording(recordingId)
                 ?: error(app.getString(R.string.recording_not_found, recordingId))
             val points = if (group == null) database.points(recordingId)
@@ -39,8 +47,8 @@ internal class RecordingMapLoader(context: Context, private val recordingId: Lon
     fun loadTab(tab: RecordingTab, onResult: (Result<TabData>) -> Unit) {
         val type = requireNotNull(tab.type)
         val version = ++tabVersion
-        read({ result -> if (tabVersion == version) onResult(result) }) { database ->
-            val groups = database.groups(recordingId, type)
+        read(onResult, isCurrent = { tabVersion == version }) {
+            val groups = readGroups(app, recordingId, type)
             val vendors = if (tab == RecordingTab.BLUETOOTH) VendorDirectory.get(app) else null
             TabData(groups, vendors)
         }
@@ -48,14 +56,19 @@ internal class RecordingMapLoader(context: Context, private val recordingId: Lon
 
     fun clearTab() { tabVersion++ }
 
-    private fun <T> read(onResult: (Result<T>) -> Unit, query: (RecordingStore) -> T) {
+    private fun <T> read(
+        onResult: (Result<T>) -> Unit,
+        isCurrent: () -> Boolean = { true },
+        query: () -> T
+    ) {
         worker.execute {
+            if (closed || !isCurrent()) return@execute
             val result = try {
-                Result.success(query(RecordingStore.get(app)))
+                Result.success(query())
             } catch (e: Exception) {
                 Result.failure(e)
             }
-            mainHandler.post { if (!closed) onResult(result) }
+            mainHandler.post { if (!closed && isCurrent()) onResult(result) }
         }
     }
 
