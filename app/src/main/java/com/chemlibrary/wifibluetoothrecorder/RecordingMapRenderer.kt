@@ -3,6 +3,7 @@ package com.example.wifibluetoothrecorder
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Point
+import android.view.View
 import android.widget.FrameLayout
 import androidx.core.content.ContextCompat
 import org.osmdroid.config.Configuration
@@ -18,6 +19,11 @@ internal class RecordingMapRenderer(host: FrameLayout) {
     private val map: MapView
     private var active = false
     private var closed = false
+    private var pendingCamera: (() -> Unit)? = null
+    private val fitCamera = Runnable(::fitCameraIfReady)
+    private val onLayout = View.OnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
+        if (pendingCamera != null) view.post(fitCamera)
+    }
 
     init {
         val context = host.context
@@ -33,6 +39,7 @@ internal class RecordingMapRenderer(host: FrameLayout) {
             controller.setZoom(2.0)
         }
         host.addView(map, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        map.addOnLayoutChangeListener(onLayout)
     }
 
     fun zoomIn() = map.controller.zoomIn()
@@ -57,27 +64,41 @@ internal class RecordingMapRenderer(host: FrameLayout) {
                 }
             }
         })
-        map.post {
-            if (closed) return@post
+        pendingCamera = {
             if (points.size == 1) {
                 map.controller.setZoom(17.0)
                 map.controller.setCenter(points.first())
             } else {
-                map.zoomToBoundingBox(BoundingBox.fromGeoPoints(points), false, (48 * density).toInt(), 18.0, null)
+                val padding = minOf((48 * density).toInt(), (map.width - 1) / 2, (map.height - 1) / 2)
+                map.zoomToBoundingBox(BoundingBox.fromGeoPoints(points), false, padding, 18.0, null)
             }
-            map.invalidate()
         }
+        map.post(fitCamera)
+    }
+
+    private fun fitCameraIfReady() {
+        val camera = pendingCamera ?: return
+        if (closed || !active || !map.isShown || !map.isLaidOut || map.width <= 0 || map.height <= 0) return
+        pendingCamera = null
+        camera()
+        map.invalidate()
     }
 
     fun setActive(active: Boolean) {
         if (this.active == active) return
         this.active = active
-        if (active) map.onResume() else map.onPause()
+        if (active) {
+            map.onResume()
+            map.post(fitCamera)
+        } else map.onPause()
     }
 
     fun close() {
         setActive(false)
         closed = true
+        pendingCamera = null
+        map.removeOnLayoutChangeListener(onLayout)
+        map.removeCallbacks(fitCamera)
         map.onDetach()
     }
 }

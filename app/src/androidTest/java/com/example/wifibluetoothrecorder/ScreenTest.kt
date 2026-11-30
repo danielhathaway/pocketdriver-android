@@ -18,6 +18,7 @@ import androidx.recyclerview.widget.RecyclerView
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
 
 @RunWith(AndroidJUnit4::class)
@@ -81,10 +82,7 @@ class ScreenTest {
         val intent = Intent(context, RecordingMapActivity::class.java).putExtra("recording_id", id)
         try {
             ActivityScenario.launch<RecordingMapActivity>(intent).use { scenario ->
-                scenario.onActivity { activity ->
-                    val map = activity.findViewById<FrameLayout>(R.id.mapHost).getChildAt(0) as MapView
-                    map.setUseDataConnection(false)
-                }
+                scenario.onActivity { it.mapView().setUseDataConnection(false) }
                 scenario.awaitScreen("Map did not enable export") { it.findViewById<Button>(R.id.exportRecordingButton).isEnabled }
                 scenario.onActivity { it.findViewById<Button>(R.id.exportRecordingButton).performClick() }
                 assertTrue("Export never reached the destination", resolver.call(uri, "await_open", null, null)?.getBoolean("opened") == true)
@@ -109,6 +107,45 @@ class ScreenTest {
             instrumentation.removeMonitor(monitor)
         }
     }
+
+    @Test fun restoredListTabDefersFittingMapBoundsUntilTheMapIsShown() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val store = RecordingStore.get(context)
+        val points = listOf(GeoPoint(40.71, -74.00), GeoPoint(40.72, -73.99))
+        val id = store.start()
+        store.append(id, points.map { Observation(100L, "wifi", latitude = it.latitude, longitude = it.longitude) })
+        store.finish(id)
+
+        val intent = Intent(context, RecordingMapActivity::class.java).putExtra("recording_id", id)
+        ActivityScenario.launch<RecordingMapActivity>(intent).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.mapView().setUseDataConnection(false)
+                activity.findViewById<TabLayout>(R.id.recordingTabs).getTabAt(1)!!.select()
+            }
+            scenario.recreate()
+            scenario.onActivity { activity ->
+                activity.mapView().setUseDataConnection(false)
+                assertEquals(1, activity.findViewById<TabLayout>(R.id.recordingTabs).selectedTabPosition)
+            }
+            scenario.awaitScreen("Map data did not load behind the restored tab") {
+                it.findViewById<Button>(R.id.exportRecordingButton).isEnabled
+            }
+            scenario.onActivity { activity ->
+                assertEquals(0, activity.mapView().width)
+                assertEquals(2.0, activity.mapView().zoomLevelDouble, 0.0)
+                activity.findViewById<TabLayout>(R.id.recordingTabs).getTabAt(0)!!.select()
+            }
+            scenario.awaitScreen("Map did not fit both points after layout") { activity ->
+                val map = activity.mapView()
+                map.width > 0 && map.height > 0 && map.zoomLevelDouble in 10.0..18.0 && points.all { point ->
+                    val pixel = map.projection.toPixels(point, null)
+                    pixel.x in 0 until map.width && pixel.y in 0 until map.height
+                }
+            }
+        }
+    }
+
+    private fun RecordingMapActivity.mapView() = findViewById<FrameLayout>(R.id.mapHost).getChildAt(0) as MapView
 
     private fun ActivityScenario<RecordingMapActivity>.awaitScreen(
         failure: String,

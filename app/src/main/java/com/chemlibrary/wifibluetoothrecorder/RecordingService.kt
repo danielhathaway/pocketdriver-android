@@ -48,8 +48,9 @@ class RecordingService : Service() {
         internal val state: RecordingSession.State get() = currentStatus.get()
     }
 
-    @Volatile private var bleStarted = false
-    @Volatile private var legacyBleFallback = false
+    private val bleScan: BleScanLifecycle<BluetoothLeScanner> = BleScanLifecycle { scanner ->
+        scanner.stopScan(bleScanCallback)
+    }
     private val seenWifi = WifiObservationCache()
     private val mainHandler = android.os.Handler(Looper.getMainLooper())
     private val session = RecordingSession(
@@ -62,7 +63,6 @@ class RecordingService : Service() {
 
     private lateinit var wifiManager: WifiManager
     private var bluetoothAdapter: BluetoothAdapter? = null
-    private var bleScanner: BluetoothLeScanner? = null
     private val fusedLocation by lazy { LocationServices.getFusedLocationProviderClient(this) }
 
     private var scheduler: ScheduledExecutorService? = null
@@ -71,8 +71,7 @@ class RecordingService : Service() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == BluetoothAdapter.ACTION_STATE_CHANGED) {
                 if (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR) != BluetoothAdapter.STATE_ON) {
-                    bleStarted = false
-                    bleScanner = null
+                    bleScan.adapterOff()
                 }
                 return
             }
@@ -105,7 +104,7 @@ class RecordingService : Service() {
         }
     }
 
-    private val bleScanCallback = object : ScanCallback() {
+    private val bleScanCallback: ScanCallback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: BleScanResult) {
             val receivedElapsed = SystemClock.elapsedRealtimeNanos()
             val receivedTime = System.currentTimeMillis()
@@ -122,8 +121,7 @@ class RecordingService : Service() {
 
         override fun onScanFailed(errorCode: Int) {
             // Retry on a later cycle if Android rejected the scan. Other recording continues.
-            if(errorCode == ScanCallback.SCAN_FAILED_FEATURE_UNSUPPORTED) legacyBleFallback = true
-            bleStarted = false
+            bleScan.scanFailed(errorCode == ScanCallback.SCAN_FAILED_FEATURE_UNSUPPORTED)
         }
     }
 
@@ -238,12 +236,15 @@ class RecordingService : Service() {
 
         // Keep one BLE scan active: repeated stop/start cycles trigger Android throttling.
         try {
-            val adapter = bluetoothAdapter
-            if (!bleStarted && adapter != null && hasBluetoothScanPermission() && adapter.isEnabled) {
-                bleScanner = adapter.bluetoothLeScanner
+            val adapter = bluetoothAdapter ?: return
+            bleScan.startIfNeeded(findScanner = {
+                if (session.state.phase == Phase.RECORDING && hasBluetoothScanPermission() && adapter.isEnabled) {
+                    adapter.bluetoothLeScanner
+                } else null
+            }) { scanner, legacyFallback ->
                 val settings = ScanSettings.Builder()
-                    .setLegacy(legacyBleFallback || !adapter.isLeExtendedAdvertisingSupported).build()
-                bleScanner?.let { it.startScan(null, settings, bleScanCallback); bleStarted = true }
+                    .setLegacy(legacyFallback || !adapter.isLeExtendedAdvertisingSupported).build()
+                scanner.startScan(null, settings, bleScanCallback)
             }
         } catch (_: SecurityException) { }
     }
@@ -367,7 +368,7 @@ class RecordingService : Service() {
         }
 
         try {
-            bleScanner?.stopScan(bleScanCallback)
+            bleScan.close()
         } catch (_: Exception) {
         }
 
