@@ -27,6 +27,7 @@ import android.os.SystemClock
 import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import com.example.wifibluetoothrecorder.RecordingSession.Phase
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
@@ -35,47 +36,29 @@ import com.google.android.gms.location.Priority
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 class RecordingService : Service() {
 
     companion object {
-        @Volatile
-        var isRunning: Boolean = false
-
         private const val CHANNEL_ID = "recording"
         private const val NOTIFICATION_ID = 1001
         private const val INTERVAL_SECONDS = 5L
-        @Volatile var currentId: Long? = null
-        @Volatile var error: String? = null
+        @Volatile private var currentStatus = AtomicReference(RecordingSession.State())
+        internal val state: RecordingSession.State get() = currentStatus.get()
     }
 
-    private val writer = Executors.newSingleThreadScheduledExecutor()
-    private val signalBuffer = SignalLocationBuffer(MeasurementClock(SystemClock.elapsedRealtimeNanos(), System.currentTimeMillis()))
-    private var acceptingWrites = true
-    @Volatile private var active = false
-    private var store: RecordingStore? = null
-    private var recordingId: Long? = null // Accessed only on writer.
-    private var distance = 0.0
-    private var previousLocation: TimedLocation? = null
     @Volatile private var bleStarted = false
     @Volatile private var legacyBleFallback = false
     private val seenWifi = WifiObservationCache()
     private val mainHandler = android.os.Handler(Looper.getMainLooper())
-
-    private fun write(block: (RecordingStore, Long) -> Unit) {
-        synchronized(writer) {
-            if (!active || !acceptingWrites) return
-            writer.execute {
-                val id = recordingId ?: return@execute
-                try { block(store ?: return@execute, id) }
-                catch (e: Exception) { fail("Unable to save recording: ${e.message}") }
-            }
-        }
-    }
-    private fun fail(message: String) {
-        error = message
-        mainHandler.post { stopSelf() }
-    }
+    private val session = RecordingSession(
+        clock = MeasurementClock(SystemClock.elapsedRealtimeNanos(), System.currentTimeMillis()),
+        elapsedNanos = SystemClock::elapsedRealtimeNanos,
+        openStore = { RecordingStore.get(applicationContext) },
+        onReady = ::startCapture,
+        onFailure = ::stopAfterFailure
+    )
 
     private lateinit var wifiManager: WifiManager
     private var bluetoothAdapter: BluetoothAdapter? = null
@@ -146,28 +129,12 @@ class RecordingService : Service() {
 
     private val locationCallback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
-            if (!active) return
+            if (session.state.phase != Phase.RECORDING) return
             val locations = result.locations.filter { it.hasAccuracy() }.map { location ->
                 TimedLocation(location.elapsedRealtimeNanos, location.time, location.latitude,
                     location.longitude, location.accuracy.toDouble())
-            }.sortedBy { it.elapsedNanos }
-            write { database, id ->
-                val rows = mutableListOf<Observation>()
-                locations.forEach { location ->
-                    if (!signalBuffer.addLocation(location)) return@forEach
-                    val old = previousLocation
-                    if (old == null || location.elapsedNanos > old.elapsedNanos) {
-                        if (old != null) distance += RecordFormat.distance(
-                            TrackPoint(old.latitude, old.longitude), TrackPoint(location.latitude, location.longitude))
-                        previousLocation = location
-                    }
-                    rows += Observation(location.timeMillis, "location", latitude=location.latitude, longitude=location.longitude,
-                        data=org.json.JSONObject().put("accuracy_m", location.accuracyMeters)
-                            .put("elapsed_realtime_ns", location.elapsedNanos).toString())
-                }
-                if (rows.isNotEmpty()) database.append(id, rows, distance)
-                flushSignals(database, id)
             }
+            session.addLocations(locations)
         }
     }
 
@@ -196,8 +163,7 @@ class RecordingService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (isRunning) return START_NOT_STICKY
-        error = null
+        if (currentStatus === session.status) return START_NOT_STICKY
         val notification = buildNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
@@ -208,27 +174,24 @@ class RecordingService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
-        isRunning = true
-        active = true
-
-        writer.execute {
-            try {
-                store = RecordingStore.get(this)
-                recordingId = store!!.start()
-                currentId = recordingId
-                synchronized(writer) {
-                    if (acceptingWrites) writer.scheduleWithFixedDelay({
-                        try { recordingId?.let { id -> store?.let { flushSignals(it, id) } } }
-                        catch (e: Exception) { fail("Unable to save recording: ${e.message}") }
-                    }, 1, 1, TimeUnit.SECONDS)
-                }
-                mainHandler.post {
-                    if (active) { startLocationUpdates(); startPeriodicScans() }
-                }
-            } catch (e: Exception) { fail("Cannot open encrypted database: ${e.message}") }
-        }
-
+        currentStatus = session.status
+        session.start()
         return START_NOT_STICKY
+    }
+
+    private fun startCapture() {
+        mainHandler.post {
+            if (session.state.phase == Phase.RECORDING) {
+                startLocationUpdates()
+                startPeriodicScans()
+            }
+        }
+    }
+
+    private fun stopAfterFailure() {
+        mainHandler.post {
+            if (currentStatus === session.status && session.state.phase == Phase.STOPPING) stopSelf()
+        }
     }
 
     private fun startPeriodicScans() {
@@ -246,7 +209,7 @@ class RecordingService : Service() {
 
     @SuppressLint("MissingPermission")
     private fun performScanCycle() {
-        if (!active) return
+        if (session.state.phase != Phase.RECORDING) return
 
         // Wi-Fi scans can be throttled by Android. The latest available results
         // are recorded every cycle, and a new scan is requested where possible.
@@ -290,22 +253,6 @@ class RecordingService : Service() {
         receivedTime: Long = System.currentTimeMillis()): PendingSignal = PendingSignal(
         type, transport, data.toString(), measuredNanos, receivedElapsed, receivedTime, source)
 
-    private fun enqueueSignals(signals: List<PendingSignal>) {
-        if (signals.isEmpty()) return
-        write { database, id ->
-            signals.forEach { signalBuffer.add(it) }
-            flushSignals(database, id)
-        }
-    }
-
-    private fun flushSignals(database: RecordingStore, id: Long, force: Boolean = false) {
-        val rows = signalBuffer.drain(SystemClock.elapsedRealtimeNanos(), force).map { located ->
-            located.toObservation()
-        }
-        val located = rows.filter { it.hasCoordinates() }
-        if (located.isNotEmpty()) database.append(id, located)
-    }
-
     @SuppressLint("MissingPermission")
     private fun recordWifiResults(results: List<WifiScanResult>) {
         // Android often broadcasts cached results as well as returning them during the polling cycle.
@@ -322,13 +269,13 @@ class RecordingService : Service() {
                     measuredNanos=MeasurementClock.wifiNanos(result.timestamp), source="wifi_scan")
             }
         }
-        enqueueSignals(rows)
+        session.addSignals(rows)
     }
 
     private fun recordBleAdvertisement(result: BleScanResult, callbackType: Int?, delivery: String,
         receivedElapsed: Long, receivedTime: Long, batchIndex: Int? = null, batchSize: Int? = null) {
         val data = BluetoothObservationEncoder.ble(result, callbackType, delivery, batchIndex, batchSize)
-        enqueueSignals(listOf(signal("bluetooth", "le", data, result.timestampNanos, "ble_scan", receivedElapsed, receivedTime)))
+        session.addSignals(listOf(signal("bluetooth", "le", data, result.timestampNanos, "ble_scan", receivedElapsed, receivedTime)))
     }
 
     private fun recordBluetooth(device: BluetoothDevice, intent: Intent) {
@@ -336,7 +283,7 @@ class RecordingService : Service() {
         val receivedTime = System.currentTimeMillis()
         val data = BluetoothObservationEncoder.classic(device, intent)
         // ACTION_FOUND has no hardware measurement timestamp. The GPS-only policy still applies.
-        enqueueSignals(listOf(signal("bluetooth", "classic", data, null, "unavailable", receivedElapsed, receivedTime)))
+        session.addSignals(listOf(signal("bluetooth", "classic", data, null, "unavailable", receivedElapsed, receivedTime)))
     }
 
     @SuppressLint("MissingPermission")
@@ -410,21 +357,7 @@ class RecordingService : Service() {
 
     @SuppressLint("MissingPermission") // Radio shutdown is best-effort after permission revocation.
     override fun onDestroy() {
-        active = false
-        isRunning = false
-        // Drain accepted writes before closing the session. No whole-recording final save.
-        synchronized(writer) {
-            acceptingWrites = false
-            writer.execute {
-                try { recordingId?.let { id -> store?.let { database ->
-                    flushSignals(database, id, force=true)
-                    database.finish(id)
-                } } }
-                catch (e: Exception) { error = "Unable to finish recording: ${e.message}" }
-                finally { if (currentId == recordingId) currentId = null }
-            }
-            writer.shutdown()
-        }
+        session.stop()
         scheduler?.shutdownNow()
         scheduler = null
 

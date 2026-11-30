@@ -7,7 +7,6 @@ import android.view.View
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import org.junit.Assert.*
-import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -24,7 +23,6 @@ import org.robolectric.shadows.ShadowPopupMenu
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[35])
 class AppDataResetTest {
-    @Before fun setup() { RecordingService.isRunning=false; RecordingService.currentId=null; RecordingService.error=null }
     private fun showConfirmation(activity: MainActivity): AlertDialog {
         activity.findViewById<View>(R.id.manageStorageButton).performClick()
         val popup=ShadowPopupMenu.getLatestPopupMenu()

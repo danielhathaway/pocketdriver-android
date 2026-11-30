@@ -16,6 +16,7 @@ import android.text.format.Formatter
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import com.example.wifibluetoothrecorder.RecordingSession.Phase
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -185,11 +186,12 @@ class MainActivity : AppCompatActivity() {
     private fun showIssue(message: String) { issue = message; starting = false; render() }
 
     private fun render() {
-        if (RecordingService.isRunning || RecordingService.error != null) starting = false
-        if (!RecordingService.isRunning && RecordingService.currentId == null) stopping = false
-        val running = RecordingService.isRunning && !stopping
-        val saving = stopping || (!RecordingService.isRunning && RecordingService.currentId != null)
-        val problem = issue ?: storageIssue ?: RecordingService.error
+        val session = RecordingService.state
+        if (session.phase != Phase.IDLE || session.error != null) starting = false
+        if (session.phase == Phase.IDLE) stopping = false
+        val saving = stopping || session.phase == Phase.STOPPING
+        val running = !saving && (session.phase == Phase.STARTING || session.phase == Phase.RECORDING)
+        val problem = issue ?: storageIssue ?: session.error
         start.isEnabled = !running && !saving && !starting && !erasing
         stop.isEnabled = running && !erasing
         listOf(R.id.historyButton,R.id.exportButton,R.id.manageStorageButton).forEach {
@@ -201,8 +203,8 @@ class MainActivity : AppCompatActivity() {
         status.setText(when {
             erasing -> R.string.status_erasing
             saving -> R.string.status_saving
+            starting || session.phase == Phase.STARTING -> R.string.status_starting
             running -> R.string.status_recording
-            starting -> R.string.status_starting
             problem != null -> R.string.status_error
             else -> R.string.status_ready
         })
@@ -210,7 +212,7 @@ class MainActivity : AppCompatActivity() {
             text = problem
             visibility = if (problem == null) View.GONE else View.VISIBLE
         }
-        val r = lastRecording?.takeIf { !RecordingService.isRunning || it.id == RecordingService.currentId }
+        val r = lastRecording?.takeIf { session.phase == Phase.IDLE || it.id == session.recordingId }
         findViewById<TextView>(R.id.sessionLabel).setText(when {
             running || starting || saving -> R.string.session_live
             r != null -> R.string.session_last

@@ -7,8 +7,8 @@ import net.zetetic.database.sqlcipher.SQLiteDatabase
 import java.io.Writer
 
 /** Serialized recording commits with separate read connections for streaming exports. */
-class RecordingStore internal constructor(context: Context, databaseName: String = DatabaseFiles.NAME,
-    private val password: String = DatabaseKey.password(context)) {
+internal class RecordingStore(context: Context, databaseName: String = DatabaseFiles.NAME,
+    private val password: String = DatabaseKey.password(context)) : RecordingSessionStore {
     private val file = context.getDatabasePath(databaseName)
     private val db: SQLiteDatabase
     init {
@@ -38,13 +38,13 @@ class RecordingStore internal constructor(context: Context, databaseName: String
         try { val result = block(); db.setTransactionSuccessful(); return result }
         finally { db.endTransaction() }
     }
-    @Synchronized fun start(now: Long = System.currentTimeMillis()): Long = transaction {
+    @Synchronized override fun start(now: Long): Long = transaction {
         db.execSQL("INSERT INTO recordings(started,last_saved) VALUES(?,?)", arrayOf(now, now))
         val id = db.rawQuery("SELECT last_insert_rowid()", null).use { it.moveToFirst(); it.getLong(0) }
         db.execSQL("CREATE TABLE ${RecordFormat.table(id)} (id INTEGER PRIMARY KEY AUTOINCREMENT, time INTEGER NOT NULL, type TEXT NOT NULL, transport TEXT NOT NULL, latitude REAL NOT NULL CHECK(latitude BETWEEN -90 AND 90), longitude REAL NOT NULL CHECK(longitude BETWEEN -180 AND 180), data TEXT NOT NULL)")
         id
     }
-    @Synchronized fun append(id: Long, rows: List<Observation>, distance: Double? = null) = transaction {
+    @Synchronized override fun append(id: Long, rows: List<Observation>, distance: Double?) = transaction {
         val table = RecordFormat.table(id)
         val located = rows.filter { it.hasCoordinates() }
         located.forEach { row ->
@@ -54,7 +54,7 @@ class RecordingStore internal constructor(context: Context, databaseName: String
         db.execSQL("UPDATE recordings SET bluetooth=bluetooth+?,wifi=wifi+?,distance=COALESCE(?,distance),last_saved=? WHERE id=?",
             arrayOf(located.count { it.type == "bluetooth" }, located.count { it.type == "wifi" }, distance, System.currentTimeMillis(), id))
     }
-    @Synchronized fun finish(id: Long) {
+    @Synchronized override fun finish(id: Long) {
         db.execSQL("UPDATE recordings SET ended=?,last_saved=? WHERE id=?", arrayOf(System.currentTimeMillis(), System.currentTimeMillis(), id))
     }
     @Synchronized fun recordings(): List<Recording> = readRecordings(db)
