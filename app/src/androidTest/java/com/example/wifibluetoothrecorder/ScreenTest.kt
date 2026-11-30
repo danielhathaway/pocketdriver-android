@@ -1,15 +1,24 @@
 package com.example.wifibluetoothrecorder
 
+import android.app.Activity
+import android.app.Instrumentation
+import android.content.Intent
+import android.content.IntentFilter
+import android.net.Uri
+import android.os.SystemClock
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.google.android.material.tabs.TabLayout
 import android.view.View
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.TextView
+import androidx.recyclerview.widget.RecyclerView
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.osmdroid.views.MapView
 
 @RunWith(AndroidJUnit4::class)
 class ScreenTest {
@@ -49,6 +58,72 @@ class ScreenTest {
             scenario.onActivity { assertEquals(1,it.findViewById<TabLayout>(R.id.recordingTabs).selectedTabPosition) }
         }
     }
+
+    @Test fun wifiTabLoadsWhileTheCsvDestinationIsBlocked() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val store = RecordingStore.get(context)
+        val id = store.start()
+        store.append(id, listOf(Observation(100L, "wifi", latitude = 1.0, longitude = 2.0)))
+        store.finish(id)
+        store.finish(store.start())
+
+        val uri = Uri.parse("content://com.example.wifibluetoothrecorder.test.blocking-export/recording.csv")
+        val resolver = context.contentResolver
+        resolver.call(uri, "reset", null, null)
+        val filter = IntentFilter(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            addDataType("text/csv")
+        }
+        val monitor = instrumentation.addMonitor(
+            filter, Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(uri)), true
+        )
+        val intent = Intent(context, RecordingMapActivity::class.java).putExtra("recording_id", id)
+        try {
+            ActivityScenario.launch<RecordingMapActivity>(intent).use { scenario ->
+                scenario.onActivity { activity ->
+                    val map = activity.findViewById<FrameLayout>(R.id.mapHost).getChildAt(0) as MapView
+                    map.setUseDataConnection(false)
+                }
+                scenario.awaitScreen("Map did not enable export") { it.findViewById<Button>(R.id.exportRecordingButton).isEnabled }
+                scenario.onActivity { it.findViewById<Button>(R.id.exportRecordingButton).performClick() }
+                assertTrue("Export never reached the destination", resolver.call(uri, "await_open", null, null)?.getBoolean("opened") == true)
+
+                scenario.onActivity { it.findViewById<TabLayout>(R.id.recordingTabs).getTabAt(1)!!.select() }
+                scenario.awaitScreen("Wi-Fi observations did not load during export") { activity ->
+                    val list = activity.findViewById<RecyclerView>(R.id.recordsList)
+                    activity.findViewById<View>(R.id.listPanel).visibility == View.VISIBLE &&
+                        list.visibility == View.VISIBLE && list.adapter?.itemCount == 1
+                }
+
+                resolver.call(uri, "release", null, null)
+                val csv = resolver.call(uri, "await_csv", null, null)?.getString("csv")
+                assertNotNull("Export did not finish after the destination was released", csv)
+                val rows = csv!!.lineSequence().filter { it.isNotEmpty() }.toList()
+                assertEquals(2, rows.size)
+                assertTrue(rows[1].startsWith("\"$id\","))
+                assertTrue(rows[1].contains("\"100\",\"wifi\""))
+            }
+        } finally {
+            resolver.call(uri, "release", null, null)
+            instrumentation.removeMonitor(monitor)
+        }
+    }
+
+    private fun ActivityScenario<RecordingMapActivity>.awaitScreen(
+        failure: String,
+        condition: (RecordingMapActivity) -> Boolean
+    ) {
+        val deadline = SystemClock.elapsedRealtime() + 25_000L
+        do {
+            var matched = false
+            onActivity { matched = condition(it) }
+            if (matched) return
+            SystemClock.sleep(100)
+        } while (SystemClock.elapsedRealtime() < deadline)
+        fail(failure)
+    }
+
     @Test fun launcherUsesPocketDriverLabelAndAdaptiveIcon() {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         assertEquals("PocketDriver",context.applicationInfo.loadLabel(context.packageManager).toString())

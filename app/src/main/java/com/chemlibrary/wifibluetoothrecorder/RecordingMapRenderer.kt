@@ -1,0 +1,83 @@
+package com.example.wifibluetoothrecorder
+
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Point
+import android.widget.FrameLayout
+import androidx.core.content.ContextCompat
+import org.osmdroid.config.Configuration
+import org.osmdroid.tileprovider.tilesource.TileSourceFactory
+import org.osmdroid.util.BoundingBox
+import org.osmdroid.util.GeoPoint
+import org.osmdroid.views.CustomZoomButtonsController
+import org.osmdroid.views.MapView
+import org.osmdroid.views.overlay.Overlay
+import java.io.File
+
+internal class RecordingMapRenderer(host: FrameLayout) {
+    private val map: MapView
+    private var active = false
+    private var closed = false
+
+    init {
+        val context = host.context
+        Configuration.getInstance().apply {
+            userAgentValue = "PocketDriver/1.0 (${context.packageName})"
+            osmdroidBasePath = File(context.cacheDir, "maps")
+            osmdroidTileCache = File(context.cacheDir, "maps/tiles")
+        }
+        map = MapView(context).apply {
+            setTileSource(TileSourceFactory.MAPNIK)
+            setMultiTouchControls(true)
+            zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
+            controller.setZoom(2.0)
+        }
+        host.addView(map, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+    }
+
+    fun zoomIn() = map.controller.zoomIn()
+    fun zoomOut() = map.controller.zoomOut()
+
+    fun showPoints(points: List<GeoPoint>) {
+        val markerColor = ContextCompat.getColor(map.context, R.color.app_primary)
+        val outlineColor = ContextCompat.getColor(map.context, R.color.app_surface)
+        val density = map.resources.displayMetrics.density
+        map.overlays.add(object : Overlay() {
+            private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = markerColor }
+            private val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = outlineColor }
+            private val pixel = Point()
+
+            override fun draw(canvas: Canvas, mapView: MapView, shadow: Boolean) {
+                if (shadow) return
+                val projection = mapView.projection
+                for (point in points) {
+                    projection.toPixels(point, pixel)
+                    canvas.drawCircle(pixel.x.toFloat(), pixel.y.toFloat(), 5f * density, outline)
+                    canvas.drawCircle(pixel.x.toFloat(), pixel.y.toFloat(), 3.5f * density, paint)
+                }
+            }
+        })
+        map.post {
+            if (closed) return@post
+            if (points.size == 1) {
+                map.controller.setZoom(17.0)
+                map.controller.setCenter(points.first())
+            } else {
+                map.zoomToBoundingBox(BoundingBox.fromGeoPoints(points), false, (48 * density).toInt(), 18.0, null)
+            }
+            map.invalidate()
+        }
+    }
+
+    fun setActive(active: Boolean) {
+        if (this.active == active) return
+        this.active = active
+        if (active) map.onResume() else map.onPause()
+    }
+
+    fun close() {
+        setActive(false)
+        closed = true
+        map.onDetach()
+    }
+}

@@ -10,7 +10,6 @@ import android.os.Looper
 import android.view.View
 import android.widget.Button
 import android.widget.TextView
-import android.widget.Toast
 import android.widget.PopupMenu
 import android.text.format.Formatter
 import androidx.activity.result.contract.ActivityResultContracts
@@ -23,7 +22,7 @@ import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
     private val worker = Executors.newSingleThreadExecutor()
-    private val exports = Executors.newSingleThreadExecutor()
+    private val exports = RecordingCsvExporter()
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var status: TextView
     private lateinit var elapsed: TextView
@@ -77,16 +76,7 @@ class MainActivity : AppCompatActivity() {
         if (canRecord()) begin() else showIssue(getString(R.string.permissions_required))
     }
     private val export = registerForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
-        if (uri != null && !erasing) exports.execute {
-            if(erasing) return@execute
-            try {
-                val output = contentResolver.openOutputStream(uri) ?: error("Cannot open destination")
-                output.bufferedWriter(Charsets.UTF_8).use { RecordingStore.get(this).export(it) }
-                runOnUiThread { Toast.makeText(this, R.string.export_success, Toast.LENGTH_LONG).show() }
-            } catch (e: Exception) {
-                runOnUiThread { Toast.makeText(this, getString(R.string.export_error, e.message), Toast.LENGTH_LONG).show() }
-            }
-        }
+        if (uri != null && !erasing) exports.export(this, uri) { !erasing }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -236,5 +226,5 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() { super.onResume(); resumed = true; handler.post(refresh) }
     override fun onPause() { resumed = false; handler.removeCallbacks(refresh); super.onPause() }
-    override fun onDestroy() { worker.shutdown(); exports.shutdown(); super.onDestroy() }
+    override fun onDestroy() { worker.shutdown(); exports.close(); super.onDestroy() }
 }
