@@ -15,6 +15,26 @@ class RecordingStoreTest {
     private lateinit var store: RecordingStore
     @Before fun setup() { store=RecordingStore(context,name,"test-secret") }
     @After fun cleanup() { store.close(); context.deleteDatabase(name) }
+
+    @Test fun targetedQueriesReturnTheSameMetadataAsTheLibrary() {
+        assertNull(store.latestRecording())
+        assertNull(store.recording(1))
+
+        val firstId = store.start(now = 200L)
+        store.append(firstId, listOf(Observation(200, "wifi", latitude = 1.0, longitude = 2.0)), 12.5)
+        store.finish(firstId)
+        val secondId = store.start(now = 100L)
+        val (latest, first) = store.recordings()
+
+        assertEquals(secondId, latest.id)
+        assertNull(latest.ended)
+        assertEquals(latest, store.latestRecording())
+        assertEquals(latest, store.recording(secondId))
+        assertNotNull(first.ended)
+        assertEquals(first, store.recording(firstId))
+        assertNull(store.recording(secondId + 1))
+    }
+
     @Test fun sessionsAreIsolatedAndBothBluetoothTransportsPreserveDistinctData() {
         val first=store.start()
         store.append(first,listOf(Observation(1,"bluetooth","classic",0.0,0.0,data="{\"class\":1032}"),
@@ -92,7 +112,9 @@ class RecordingStoreTest {
         store.append(id,listOf(row))
         val csv=StringWriter().also { store.export(it,id) }.toString()
         assertTrue(csv.contains("\"101000\",\"wifi\""))
-        assertTrue(csv.contains("\"2.0\",\"3.0\""))
+        val observationColumns = csv.lineSequence().elementAt(1).split(',', limit = 11)
+        assertEquals(2.0, observationColumns[8].removeSurrounding("\"").toDouble(), 0.0)
+        assertEquals(3.0, observationColumns[9].removeSurrounding("\"").toDouble(), 0.0)
         assertTrue(csv.contains("measurement_elapsed_ns"))
         assertTrue(csv.contains("location_after"))
     }

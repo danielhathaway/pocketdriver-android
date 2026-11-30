@@ -56,6 +56,7 @@
     <string name="start_error">Unable to start: %1$s</string>
     <string name="history_error">Unable to load recordings: %1$s</string>
     <string name="map_error">Unable to load this recording: %1$s</string>
+    <string name="recording_not_found">Recording %1$d could not be found.</string>
     <string name="export_success">CSV exported</string>
     <string name="export_error">Export failed: %1$s</string>
     <string name="retry">Try again</string>

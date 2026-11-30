@@ -182,7 +182,8 @@ class RecordingMapActivity : AppCompatActivity() {
         worker.execute {
             try {
                 val database = RecordingStore.get(this)
-                val recording = database.recordings().first { it.id == recordingId }
+                val recording = database.recording(recordingId)
+                    ?: error(getString(R.string.recording_not_found, recordingId))
                 val selectedType = groupType
                 val selectedKey = groupKey
                 val points = (if(selectedType != null && selectedKey != null) database.groupPoints(recordingId,selectedType,selectedKey)

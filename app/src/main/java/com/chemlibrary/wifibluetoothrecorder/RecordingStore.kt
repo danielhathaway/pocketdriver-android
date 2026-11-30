@@ -58,9 +58,31 @@ class RecordingStore internal constructor(context: Context, databaseName: String
         db.execSQL("UPDATE recordings SET ended=?,last_saved=? WHERE id=?", arrayOf(System.currentTimeMillis(), System.currentTimeMillis(), id))
     }
     @Synchronized fun recordings(): List<Recording> = readRecordings(db)
+
+    @Synchronized fun latestRecording(): Recording? =
+        db.rawQuery("SELECT * FROM recordings ORDER BY id DESC LIMIT 1", null).use { cursor ->
+            if (cursor.moveToFirst()) readRecording(cursor) else null
+        }
+
+    @Synchronized fun recording(id: Long): Recording? =
+        db.rawQuery("SELECT * FROM recordings WHERE id=?", arrayOf(id.toString())).use { cursor ->
+            if (cursor.moveToFirst()) readRecording(cursor) else null
+        }
+
     private fun readRecordings(connection: SQLiteDatabase): List<Recording> = connection.rawQuery("SELECT * FROM recordings ORDER BY id DESC", null).use { c ->
-        buildList { while(c.moveToNext()) add(Recording(c.getLong(0),c.getLong(1),if(c.isNull(2)) null else c.getLong(2),c.getLong(3),c.getLong(4),c.getDouble(5),c.getLong(6))) }
+        buildList { while (c.moveToNext()) add(readRecording(c)) }
     }
+
+    private fun readRecording(cursor: Cursor): Recording = Recording(
+        id = cursor.getLong(0),
+        started = cursor.getLong(1),
+        ended = if (cursor.isNull(2)) null else cursor.getLong(2),
+        bluetooth = cursor.getLong(3),
+        wifi = cursor.getLong(4),
+        distance = cursor.getDouble(5),
+        lastSaved = cursor.getLong(6)
+    )
+
     /** Capture an append-only prefix, then release the writer lock before scanning a large recording. */
     private fun <T> readPrefix(id: Long, block: (SQLiteDatabase, Long) -> T): T {
         val table = RecordFormat.table(id)

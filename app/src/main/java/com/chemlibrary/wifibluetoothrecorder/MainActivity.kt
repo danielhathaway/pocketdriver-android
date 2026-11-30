@@ -33,6 +33,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var stop: Button
     private var lastRecording: Recording? = null
     private var resumed = false
+    private var refreshInProgress = false
     private var starting = false
     private var stopping = false
     private var issue: String? = null
@@ -44,21 +45,31 @@ class MainActivity : AppCompatActivity() {
         override fun run() {
             if (!resumed || erasing) return
             render()
-            worker.execute {
-                if(erasing) return@execute
-                val size = DatabaseFiles.sizeBytes(getDatabasePath(DatabaseFiles.NAME))
-                try {
-                    val latest = RecordingStore.get(this@MainActivity).recordings().firstOrNull()
-                    runOnUiThread {
-                        if (!isDestroyed && !erasing) { lastRecording = latest; databaseBytes = size; storageIssue = null; render() }
-                    }
-                } catch (e: Exception) {
-                    runOnUiThread {
-                        if (!isDestroyed && !erasing) { databaseBytes = size; storageIssue = getString(R.string.storage_error, e.message); render() }
-                    }
-                }
-            }
+            if (!refreshInProgress) refreshRecording()
             handler.postDelayed(this, 1000)
+        }
+    }
+
+    private fun refreshRecording() {
+        refreshInProgress = true
+        worker.execute {
+            var size: Long? = null
+            val latest = if (erasing) null else try {
+                size = DatabaseFiles.sizeBytes(getDatabasePath(DatabaseFiles.NAME))
+                Result.success(RecordingStore.get(this).latestRecording())
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            handler.post {
+                refreshInProgress = false
+                if (isDestroyed || erasing || latest == null) return@post
+                if (size != null) databaseBytes = size
+                latest.onSuccess {
+                    lastRecording = it
+                    storageIssue = null
+                }.onFailure { storageIssue = getString(R.string.storage_error, it.message) }
+                render()
+            }
         }
     }
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
