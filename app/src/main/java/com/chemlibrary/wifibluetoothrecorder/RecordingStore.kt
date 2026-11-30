@@ -9,6 +9,8 @@ import java.io.Writer
 /** Serialized recording commits with separate read connections for streaming exports. */
 internal class RecordingStore(context: Context, databaseName: String = DatabaseFiles.NAME,
     private val password: String = DatabaseKey.password(context)) : RecordingSessionStore {
+    private data class ObservationPrefix(val table: String, val lastId: Long)
+
     private val file = context.getDatabasePath(databaseName)
     private val db: SQLiteDatabase
     init {
@@ -22,7 +24,7 @@ internal class RecordingStore(context: Context, databaseName: String = DatabaseF
         db.execSQL("UPDATE recordings SET ended=last_saved WHERE ended IS NULL")
         if (db.version < 1) transaction {
             // Upgrade existing installations atomically, retaining empty sessions and valid (0,0) fixes.
-            readRecordings(db).forEach { recording ->
+            readRecordings().forEach { recording ->
                 val table = RecordFormat.table(recording.id)
                 db.execSQL("DELETE FROM $table WHERE latitude IS NULL OR longitude IS NULL OR latitude NOT BETWEEN -90 AND 90 OR longitude NOT BETWEEN -180 AND 180")
                 db.execSQL("UPDATE recordings SET wifi=(SELECT COUNT(*) FROM $table WHERE type='wifi'),bluetooth=(SELECT COUNT(*) FROM $table WHERE type='bluetooth') WHERE id=?", arrayOf(recording.id))
@@ -57,7 +59,7 @@ internal class RecordingStore(context: Context, databaseName: String = DatabaseF
     @Synchronized override fun finish(id: Long) {
         db.execSQL("UPDATE recordings SET ended=?,last_saved=? WHERE id=?", arrayOf(System.currentTimeMillis(), System.currentTimeMillis(), id))
     }
-    @Synchronized fun recordings(): List<Recording> = readRecordings(db)
+    @Synchronized fun recordings(): List<Recording> = readRecordings()
 
     @Synchronized fun latestRecording(): Recording? =
         db.rawQuery("SELECT * FROM recordings ORDER BY id DESC LIMIT 1", null).use { cursor ->
@@ -69,9 +71,10 @@ internal class RecordingStore(context: Context, databaseName: String = DatabaseF
             if (cursor.moveToFirst()) readRecording(cursor) else null
         }
 
-    private fun readRecordings(connection: SQLiteDatabase): List<Recording> = connection.rawQuery("SELECT * FROM recordings ORDER BY id DESC", null).use { c ->
-        buildList { while (c.moveToNext()) add(readRecording(c)) }
-    }
+    private fun readRecordings(): List<Recording> =
+        db.rawQuery("SELECT * FROM recordings ORDER BY id DESC", null).use { cursor ->
+            buildList { while (cursor.moveToNext()) add(readRecording(cursor)) }
+        }
 
     private fun readRecording(cursor: Cursor): Recording = Recording(
         id = cursor.getLong(0),
@@ -83,18 +86,29 @@ internal class RecordingStore(context: Context, databaseName: String = DatabaseF
         lastSaved = cursor.getLong(6)
     )
 
-    /** Capture an append-only prefix, then release the writer lock before scanning a large recording. */
-    private fun <T> readPrefix(id: Long, block: (SQLiteDatabase, Long) -> T): T {
+    /** Call under the writer lock to capture the upper bound of an append-only table. */
+    private fun capturePrefix(id: Long): ObservationPrefix {
         val table = RecordFormat.table(id)
-        val limit = synchronized(this) {
-            db.rawQuery("SELECT COALESCE(MAX(id),0) FROM $table",null).use { it.moveToFirst(); it.getLong(0) }
+        val lastId = db.rawQuery("SELECT COALESCE(MAX(id),0) FROM $table", null).use { cursor ->
+            cursor.moveToFirst()
+            cursor.getLong(0)
         }
-        val reader = SQLiteDatabase.openDatabase(file.absolutePath,password,null,SQLiteDatabase.OPEN_READONLY,null)
-        try { return block(reader,limit) } finally { reader.close() }
+        return ObservationPrefix(table, lastId)
     }
-    fun points(id: Long): List<TrackPoint> = readPrefix(id) { reader,limit ->
-        reader.rawQuery("SELECT DISTINCT latitude,longitude FROM ${RecordFormat.table(id)} WHERE id<=?",arrayOf(limit.toString())).use { c ->
-            buildList { while(c.moveToNext()) add(TrackPoint(c.getDouble(0),c.getDouble(1))) }
+
+    private fun <T> withReadConnection(block: (SQLiteDatabase) -> T): T {
+        val reader = SQLiteDatabase.openDatabase(file.absolutePath, password, null, SQLiteDatabase.OPEN_READONLY, null)
+        try { return block(reader) } finally { reader.close() }
+    }
+
+    private fun <T> readPrefix(id: Long, block: (SQLiteDatabase, ObservationPrefix) -> T): T {
+        val prefix = synchronized(this) { capturePrefix(id) }
+        return withReadConnection { reader -> block(reader, prefix) }
+    }
+
+    fun points(id: Long): List<TrackPoint> = readPrefix(id) { reader, prefix ->
+        reader.rawQuery("SELECT DISTINCT latitude,longitude FROM ${prefix.table} WHERE id<=?", arrayOf(prefix.lastId.toString())).use { cursor ->
+            buildList { while (cursor.moveToNext()) add(TrackPoint(cursor.getDouble(0), cursor.getDouble(1))) }
         }
     }
     private fun reading(cursor: Cursor): SignalReading {
@@ -106,41 +120,49 @@ internal class RecordingStore(context: Context, databaseName: String = DatabaseF
             text(if(type == "wifi") "security" else if(type == "location") "accuracy_m" else ""),
             cursor.getDouble(4),cursor.getDouble(5))
     }
-    fun groups(id: Long, type: String): List<SignalGroup> = readPrefix(id) { reader,limit ->
-        require(type in listOf("wifi","bluetooth","location"))
-        val builder = SignalGroupBuilder()
-        reader.rawQuery("SELECT * FROM ${RecordFormat.table(id)} WHERE type=? AND id<=? ORDER BY id",arrayOf(type,limit.toString())).use { c ->
-            while (c.moveToNext()) builder.add(reading(c))
-        }
-        builder.build()
-    }
-    fun groupPoints(id: Long, type: String, key: String): List<TrackPoint> = readPrefix(id) { reader,limit ->
-        require(type in listOf("wifi","bluetooth","location"))
-        val points = linkedSetOf<TrackPoint>()
-        reader.rawQuery("SELECT * FROM ${RecordFormat.table(id)} WHERE type=? AND id<=? ORDER BY id",arrayOf(type,limit.toString())).use { c ->
-            while(c.moveToNext()) {
-                val r = reading(c)
-                if (SignalGroups.key(r.type,r.address,r.id,r.latitude,r.longitude) == key) points += TrackPoint(r.latitude,r.longitude)
+    private fun forEachReading(id: Long, type: String, consume: (SignalReading) -> Unit) {
+        readPrefix(id) { reader, prefix ->
+            require(type in listOf("wifi", "bluetooth", "location"))
+            reader.rawQuery(
+                "SELECT * FROM ${prefix.table} WHERE type=? AND id<=? ORDER BY id",
+                arrayOf(type, prefix.lastId.toString())
+            ).use { cursor ->
+                while (cursor.moveToNext()) consume(reading(cursor))
             }
         }
-        points.toList()
+    }
+
+    fun groups(id: Long, type: String): List<SignalGroup> {
+        val builder = SignalGroupBuilder()
+        forEachReading(id, type, builder::add)
+        return builder.build()
+    }
+
+    fun groupPoints(id: Long, type: String, key: String): List<TrackPoint> {
+        val points = linkedSetOf<TrackPoint>()
+        forEachReading(id, type) { reading ->
+            if (SignalGroups.key(reading.type, reading.address, reading.id, reading.latitude, reading.longitude) == key) {
+                points += TrackPoint(reading.latitude, reading.longitude)
+            }
+        }
+        return points.toList()
     }
     /** Streams rows, including session metadata and location fixes, without a whole-file buffer. */
     fun export(writer: Writer, id: Long? = null) {
         // Observation tables are append-only. Capture metadata and row limits under the writer lock,
         // then stream that immutable prefix on a read connection without blocking later commits.
         val sessions = synchronized(this) {
-            readRecordings(db).filter { id == null || it.id == id }.reversed().map { recording ->
-                val limit = db.rawQuery("SELECT COALESCE(MAX(id),0) FROM ${RecordFormat.table(recording.id)}", null).use { it.moveToFirst(); it.getLong(0) }
-                recording to limit
+            val recordings = if (id == null) {
+                readRecordings().asReversed()
+            } else {
+                listOf(requireNotNull(recording(id)) { "Recording does not exist" })
             }
+            recordings.map { it to capturePrefix(it.id) }
         }
-        if (id != null) require(sessions.isNotEmpty()) { "Recording does not exist" }
-        val snapshot = SQLiteDatabase.openDatabase(file.absolutePath, password, null, SQLiteDatabase.OPEN_READONLY, null)
-        try {
+        withReadConnection { reader ->
             RecordFormat.csvRow(writer, listOf("recording_id","started_ms","ended_ms","distance_m","record_id","time_ms","type","transport","latitude","longitude","data_json"))
-            sessions.forEach { (recording, limit) ->
-                snapshot.rawQuery("SELECT * FROM ${RecordFormat.table(recording.id)} WHERE id<=? ORDER BY id", arrayOf(limit.toString())).use { c ->
+            sessions.forEach { (recording, prefix) ->
+                reader.rawQuery("SELECT * FROM ${prefix.table} WHERE id<=? ORDER BY id", arrayOf(prefix.lastId.toString())).use { c ->
                     val metadata = listOf(recording.id, recording.started, recording.ended, recording.distance)
                     if (!c.moveToFirst()) RecordFormat.csvRow(writer, metadata + List(7) { null })
                     else do {
@@ -149,7 +171,7 @@ internal class RecordingStore(context: Context, databaseName: String = DatabaseF
                 }
             }
             writer.flush()
-        } finally { snapshot.close() }
+        }
     }
     @Synchronized internal fun close() { db.close() }
     companion object {

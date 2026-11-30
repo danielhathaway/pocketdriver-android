@@ -7,6 +7,8 @@ import org.junit.Assert.*
 import org.junit.runner.RunWith
 import java.io.StringWriter
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit.SECONDS
 
 @RunWith(AndroidJUnit4::class)
 class RecordingStoreTest {
@@ -92,6 +94,45 @@ class RecordingStoreTest {
         assertEquals(1L,store.recordings().single().bluetooth)
         assertEquals(2,out.toString().split("\r\n").filter { it.isNotEmpty() }.size)
     }
+
+    @Test fun fullExportKeepsTheOriginalSessionListMetadataAndRowLimitsWhileWritesContinue() {
+        val first = store.start(now = 100L)
+        store.append(first, listOf(Observation(10, "wifi", latitude = 1.0, longitude = 2.0)), 12.5)
+        val empty = store.start(now = 200L)
+        val commits = Executors.newSingleThreadExecutor()
+        val output = object : StringWriter() {
+            private var rowsWritten = 0
+
+            override fun write(text: String) {
+                if (++rowsWritten == 2) {
+                    // Commit from another thread while export still has its first row cursor open.
+                    commits.submit {
+                        store.append(first, listOf(Observation(20, "wifi", latitude = 2.0, longitude = 3.0)), 25.0)
+                        store.finish(first)
+                        store.append(empty, listOf(Observation(30, "wifi", latitude = 3.0, longitude = 4.0)))
+                        store.start(now = 300L)
+                    }.get(10, SECONDS)
+                }
+                super.write(text)
+            }
+        }
+        try {
+            store.export(output)
+        } finally {
+            commits.shutdownNow()
+        }
+
+        val rows = output.toString().lineSequence().drop(1).filter { it.isNotEmpty() }
+            .map { row -> row.split(',', limit = 11).map { it.removeSurrounding("\"") } }.toList()
+        assertEquals(listOf(first.toString(), empty.toString()), rows.map { it[0] })
+        assertEquals(listOf("", ""), rows.map { it[2] })
+        assertEquals(listOf("12.5", "0.0"), rows.map { it[3] })
+        assertEquals(listOf("10", ""), rows.map { it[5] })
+        assertEquals(3, store.recordings().size)
+        assertNotNull(store.recording(first)?.ended)
+        assertEquals(1L, store.recording(empty)?.wifi)
+    }
+
     @Test fun measurementTimeLocationAndSignalEvidenceSurviveCsvExport() {
         val buffer=SignalLocationBuffer(MeasurementClock(10_000_000_000L,100000L))
         buffer.addLocation(TimedLocation(10_000_000_000L,100000L,1.0,3.0,5.0))
@@ -137,15 +178,18 @@ class RecordingStoreTest {
         val id=store.start()
         val same="{\"bssid\":\"00:11:22:33:44:55\",\"ssid\":\"Cafe\",\"security\":\"WPA2\"}"
         val other="{\"bssid\":\"00:11:22:33:44:66\",\"ssid\":\"Cafe\",\"security\":\"OPEN\"}"
+        val bluetooth = "{\"mac\":\"00:11:22:33:44:55\",\"name\":\"Nearby device\"}"
         store.append(id,listOf(Observation(1,"wifi",latitude=1.0,longitude=2.0,data=same),
             Observation(2,"wifi",latitude=3.0,longitude=4.0,data=same),
-            Observation(3,"wifi",latitude=5.0,longitude=6.0,data=other),Observation(4,"wifi",data=same)))
+            Observation(3,"wifi",latitude=5.0,longitude=6.0,data=other),Observation(4,"wifi",data=same),
+            Observation(5, "bluetooth", "le", 7.0, 8.0, bluetooth)))
         val groups=store.groups(id,"wifi")
         assertEquals(2,groups.size)
         assertEquals(2L,groups.first().count)
         assertEquals(listOf(TrackPoint(1.0,2.0),TrackPoint(3.0,4.0)),store.groupPoints(id,"wifi",groups.first().key))
+        assertEquals(listOf(TrackPoint(7.0, 8.0)), store.groupPoints(id, "bluetooth", groups.first().key))
         assertEquals(3L,store.recordings().single().wifi)
-        assertEquals(4,StringWriter().also { store.export(it,id) }.toString().split("\r\n").filter { it.isNotEmpty() }.size)
+        assertEquals(5,StringWriter().also { store.export(it,id) }.toString().split("\r\n").filter { it.isNotEmpty() }.size)
     }
     @Test fun removesLegacyRowsWithoutCoordinatesAndRepairsCountsAtomically() {
         store.close()
