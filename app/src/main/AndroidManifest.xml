@@ -4,7 +4,6 @@
     <!-- Wi-Fi state permissions required to trigger and read Wi-Fi scans. -->
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
-    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" />
 
     <!-- Location is required for Wi-Fi scan results on Android. -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />

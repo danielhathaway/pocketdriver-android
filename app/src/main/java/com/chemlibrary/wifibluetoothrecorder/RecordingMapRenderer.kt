@@ -18,6 +18,7 @@ import java.io.File
 internal class RecordingMapRenderer(host: FrameLayout) {
     private val map: MapView
     private var active = false
+    private var onlineTiles = false
     private var closed = false
     private var pendingCamera: (() -> Unit)? = null
     private val fitCamera = Runnable(::fitCameraIfReady)
@@ -28,11 +29,12 @@ internal class RecordingMapRenderer(host: FrameLayout) {
     init {
         val context = host.context
         Configuration.getInstance().apply {
-            userAgentValue = "PocketDriver/1.0 (${context.packageName})"
+            userAgentValue = "PocketDriver (${context.packageName})"
             osmdroidBasePath = File(context.cacheDir, "maps")
             osmdroidTileCache = File(context.cacheDir, "maps/tiles")
         }
         map = MapView(context).apply {
+            setUseDataConnection(false)
             setTileSource(TileSourceFactory.MAPNIK)
             setMultiTouchControls(true)
             zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
@@ -87,10 +89,17 @@ internal class RecordingMapRenderer(host: FrameLayout) {
     fun setActive(active: Boolean) {
         if (this.active == active) return
         this.active = active
+        map.setUseDataConnection(active && onlineTiles)
         if (active) {
             map.onResume()
             map.post(fitCamera)
         } else map.onPause()
+    }
+
+    fun setOnlineTiles(enabled: Boolean) {
+        onlineTiles = enabled
+        map.setUseDataConnection(active && enabled)
+        map.invalidate()
     }
 
     fun close() {

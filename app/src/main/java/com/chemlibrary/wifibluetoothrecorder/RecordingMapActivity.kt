@@ -25,6 +25,7 @@ class RecordingMapActivity : AppCompatActivity() {
     private var recordingId = 0L
     private var selectedTab = RecordingTab.MAP
     private var resumed = false
+    private var onlineTiles = false
     private val export = registerForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
         if (uri != null) exports.export(this, uri, recordingId)
     }
@@ -49,6 +50,7 @@ class RecordingMapActivity : AppCompatActivity() {
         loader = RecordingMapLoader(this, recordingId)
         renderer = RecordingMapRenderer(findViewById(R.id.mapHost))
         configureMapControls()
+        setOnlineTiles(savedInstanceState?.getBoolean("online_tiles") == true)
         configureTabs(group != null)
         loader.loadMap(group) { result -> result.onSuccess(::showMap).onFailure(::showMapError) }
     }
@@ -67,8 +69,7 @@ class RecordingMapActivity : AppCompatActivity() {
                 setIcon(R.drawable.ic_info)
                 setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
                 setOnMenuItemClickListener {
-                    MaterialAlertDialogBuilder(this@RecordingMapActivity).setTitle(R.string.about_title)
-                        .setMessage(R.string.about_body).setPositiveButton(R.string.about_action, null).show()
+                    showPrivacyPolicy()
                     true
                 }
             }
@@ -81,6 +82,26 @@ class RecordingMapActivity : AppCompatActivity() {
         }
         findViewById<View>(R.id.zoomInButton).setOnClickListener { renderer.zoomIn() }
         findViewById<View>(R.id.zoomOutButton).setOnClickListener { renderer.zoomOut() }
+        findViewById<Button>(R.id.onlineTilesButton).setOnClickListener {
+            if (onlineTiles) {
+                setOnlineTiles(false)
+            } else {
+                MaterialAlertDialogBuilder(this)
+                    .setTitle(R.string.online_tiles_enable)
+                    .setMessage(R.string.online_tiles_disclosure)
+                    .setNegativeButton(R.string.cancel, null)
+                    .setPositiveButton(R.string.online_tiles_enable) { _, _ -> setOnlineTiles(true) }
+                    .show()
+            }
+        }
+    }
+
+    private fun setOnlineTiles(enabled: Boolean) {
+        onlineTiles = enabled
+        renderer.setOnlineTiles(enabled)
+        findViewById<Button>(R.id.onlineTilesButton).setText(
+            if (enabled) R.string.online_tiles_disable else R.string.online_tiles_enable
+        )
     }
 
     private fun chooseExportDestination() {
@@ -190,7 +211,10 @@ class RecordingMapActivity : AppCompatActivity() {
         findViewById<Button>(R.id.exportRecordingButton).isEnabled = true
         if (points.isEmpty()) {
             findViewById<View>(R.id.mapEmptyState).visibility = View.VISIBLE
-        } else renderer.showPoints(points)
+        } else {
+            renderer.showPoints(points)
+            findViewById<View>(R.id.onlineTilesButton).visibility = View.VISIBLE
+        }
     }
 
     private fun showMapError(error: Throwable) {
@@ -204,6 +228,7 @@ class RecordingMapActivity : AppCompatActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putLong("recording_id", recordingId)
         outState.putInt("tab_position", selectedTab.ordinal)
+        outState.putBoolean("online_tiles", onlineTiles)
         super.onSaveInstanceState(outState)
     }
 

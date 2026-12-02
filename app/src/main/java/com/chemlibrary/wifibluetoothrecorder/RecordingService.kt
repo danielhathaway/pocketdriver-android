@@ -26,6 +26,7 @@ import android.os.IBinder
 import android.os.SystemClock
 import android.os.Looper
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.wifibluetoothrecorder.RecordingSession.Phase
 import com.google.android.gms.location.LocationCallback
@@ -44,8 +45,14 @@ class RecordingService : Service() {
         private const val CHANNEL_ID = "recording"
         private const val NOTIFICATION_ID = 1001
         private const val INTERVAL_SECONDS = 5L
+        private const val ACTION_STOP_RECORDING = "com.example.wifibluetoothrecorder.STOP_RECORDING"
         @Volatile private var currentStatus = AtomicReference(RecordingSession.State())
         internal val state: RecordingSession.State get() = currentStatus.get()
+
+        internal fun notificationsAvailable(context: Context): Boolean =
+            NotificationManagerCompat.from(context).areNotificationsEnabled() &&
+                context.getSystemService(NotificationManager::class.java)
+                    ?.getNotificationChannel(CHANNEL_ID)?.importance != NotificationManager.IMPORTANCE_NONE
     }
 
     private val bleScan: BleScanLifecycle<BluetoothLeScanner> = BleScanLifecycle { scanner ->
@@ -161,6 +168,10 @@ class RecordingService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP_RECORDING) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (currentStatus === session.status) return START_NOT_STICKY
         val notification = buildNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -171,6 +182,10 @@ class RecordingService : Service() {
             )
         } else {
             startForeground(NOTIFICATION_ID, notification)
+        }
+        if (!notificationsAvailable(this)) {
+            stopSelf()
+            return START_NOT_STICKY
         }
         currentStatus = session.status
         session.start()
@@ -197,7 +212,9 @@ class RecordingService : Service() {
 
         scheduler = Executors.newSingleThreadScheduledExecutor().also { executor ->
             executor.scheduleWithFixedDelay(
-                { performScanCycle() },
+                {
+                    if (notificationsAvailable(this)) performScanCycle() else stopSelf()
+                },
                 0,
                 INTERVAL_SECONDS,
                 TimeUnit.SECONDS
@@ -332,7 +349,7 @@ class RecordingService : Service() {
         manager?.createNotificationChannel(
             NotificationChannel(
                 CHANNEL_ID,
-                "Network recording",
+                getString(R.string.recording_notification_channel),
                 NotificationManager.IMPORTANCE_LOW
             )
         )
@@ -346,13 +363,21 @@ class RecordingService : Service() {
             intent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        val stopIntent = PendingIntent.getService(
+            this,
+            0,
+            Intent(this, RecordingService::class.java).setAction(ACTION_STOP_RECORDING),
+            PendingIntent.FLAG_IMMUTABLE
+        )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("PocketDriver recording")
-            .setContentText("Scanning Wi-Fi and Bluetooth approximately every 5 seconds")
+            .setContentTitle(getString(R.string.recording_notification_title))
+            .setContentText(getString(R.string.recording_notification_body))
             .setSmallIcon(R.drawable.ic_notification)
             .setOngoing(true)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(pendingIntent)
+            .addAction(R.drawable.ic_stop, getString(R.string.stop_recording), stopIntent)
             .build()
     }
 

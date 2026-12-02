@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.net.Uri
 import android.os.SystemClock
+import android.view.KeyEvent
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -58,6 +59,51 @@ class ScreenTest {
             scenario.recreate()
             scenario.onActivity { assertEquals(1,it.findViewById<TabLayout>(R.id.recordingTabs).selectedTabPosition) }
         }
+    }
+
+    @Test fun dismissingRecordingDisclosureLeavesRecordingIdle() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { it.findViewById<Button>(R.id.startButton).performClick() }
+            instrumentation.awaitDialogText(R.string.recording_disclosure_title)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            scenario.onActivity { assertFalse(it.findViewById<Button>(R.id.stopButton).isEnabled) }
+        }
+    }
+
+    @Test fun openingMapAndDismissingTileDisclosureKeepNetworkDisabled() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val store = RecordingStore.get(context)
+        val id = store.start()
+        store.append(id, listOf(Observation(100L, "wifi", latitude = 1.0, longitude = 2.0)))
+        store.finish(id)
+
+        val intent = Intent(context, RecordingMapActivity::class.java).putExtra("recording_id", id)
+        ActivityScenario.launch<RecordingMapActivity>(intent).use { scenario ->
+            scenario.awaitScreen("Online tiles control did not appear") {
+                it.findViewById<Button>(R.id.onlineTilesButton).isShown
+            }
+            scenario.onActivity {
+                assertFalse(it.mapView().useDataConnection())
+                it.findViewById<Button>(R.id.onlineTilesButton).performClick()
+                assertFalse(it.mapView().useDataConnection())
+            }
+            instrumentation.awaitDialogText(R.string.online_tiles_disclosure)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            scenario.onActivity { assertFalse(it.mapView().useDataConnection()) }
+        }
+    }
+
+    private fun Instrumentation.awaitDialogText(textId: Int) {
+        val text = targetContext.getString(textId)
+        val deadline = SystemClock.elapsedRealtime() + 5_000L
+        do {
+            val matches = uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText(text)
+            if (!matches.isNullOrEmpty()) return
+            SystemClock.sleep(100)
+        } while (SystemClock.elapsedRealtime() < deadline)
+        fail("Dialog did not show: $text")
     }
 
     @Test fun wifiTabLoadsWhileTheCsvDestinationIsBlocked() {

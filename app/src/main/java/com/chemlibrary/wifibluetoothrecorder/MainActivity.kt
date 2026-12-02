@@ -73,7 +73,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        if (canRecord()) begin() else showIssue(getString(R.string.permissions_required))
+        begin()
     }
     private val export = registerForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
         if (uri != null && !erasing) exports.export(this, uri) { !erasing }
@@ -91,7 +91,14 @@ class MainActivity : AppCompatActivity() {
         distance = findViewById(R.id.distanceValue)
         start = findViewById(R.id.startButton)
         stop = findViewById(R.id.stopButton)
-        start.setOnClickListener { requestRecordingPermissions() }
+        start.setOnClickListener {
+            MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.recording_disclosure_title)
+                .setMessage(R.string.recording_disclosure_body)
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(R.string.continue_recording_setup) { _, _ -> requestRecordingPermissions() }
+                .show()
+        }
         stop.setOnClickListener {
             stopping = true
             stopService(Intent(this, RecordingService::class.java))
@@ -112,6 +119,7 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<View>(R.id.aboutButton).setOnClickListener {
             MaterialAlertDialogBuilder(this).setTitle(R.string.about_title).setMessage(R.string.about_body)
+                .setNeutralButton(R.string.privacy_policy) { _, _ -> showPrivacyPolicy() }
                 .setPositiveButton(R.string.about_action, null).show()
         }
         render()
@@ -162,6 +170,10 @@ class MainActivity : AppCompatActivity() {
     private fun begin() {
         if(erasing) return
         if (!canRecord()) { showIssue(getString(R.string.permissions_required)); return }
+        if (!RecordingService.notificationsAvailable(this)) {
+            showIssue(getString(R.string.recording_notifications_required))
+            return
+        }
         if (!androidx.core.location.LocationManagerCompat.isLocationEnabled(getSystemService(android.location.LocationManager::class.java))) {
             showIssue(getString(R.string.location_required)); return
         }
