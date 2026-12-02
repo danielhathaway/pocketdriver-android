@@ -4,7 +4,7 @@ PocketDriver records Wi-Fi observations, classic Bluetooth discovery, BLE advert
 
 ## Recording and history
 
-1. Start a recording and grant precise location and Bluetooth permissions. Enable device location services and the radios you want to scan.
+1. Start a recording, review the recording disclosure, and grant precise location and Bluetooth permissions. Enable device location services, the radios you want to scan, and recording notifications. The ongoing notification offers a Stop action.
 2. The scan summary shows elapsed time, committed Bluetooth records (classic plus BLE), fresh Wi-Fi observations, and estimated distance in meters. Wi-Fi observations retain every distinct timestamp for each BSSID, including results arriving out of order; only identical BSSID/timestamp results are counted once. Summary values remain visible after stopping until another recording begins.
 3. Stop recording to finish the session. Observations commit continuously on a background writer, not in one save at the end. Ready radio observations are committed in small batches with their summary counters; location updates commit immediately. Signals can wait up to six seconds for a matching GPS update, with a one-second flush timer and a bounded queue. Stopping flushes only that short pending window.
 4. Open **Recording library**, select a recording, and see its geographic observation points. Zero coordinates are valid; observations without usable coordinates are discarded. The map includes location fixes collected between radio sightings.
@@ -42,7 +42,7 @@ Existing records with valid coordinates are preserved as recorded. Older rows wi
 
 ## Bluetooth capture audit
 
-The scan-data encoder captures public `ScanResult` / `ScanRecord` fields available through the compile SDK (API 35), with guards for older Android releases. New payloads have `bluetooth_capture_version=2` and `captured_api_level`. Existing records are not rewritten because omitted scan data cannot be recovered.
+The scan-data encoder captures public `ScanResult` / `ScanRecord` fields through API 35, with guards for older Android releases. New payloads have `bluetooth_capture_version=2` and `captured_api_level`. Existing records are not rewritten because omitted scan data cannot be recovered.
 
 | Source | Captured data |
 | --- | --- |
@@ -87,25 +87,23 @@ On the first database open after this upgrade, a transaction deletes existing ro
 
 ## Maps and privacy
 
-The app does not upload observation records. Viewing maps downloads OpenStreetMap tiles, which disclose the requested map area and network address to that tile service. OpenStreetMap attribution is shown on the map. Recorded points can be drawn without connectivity; background tiles need internet or an existing cache. Map tiles are cached privately in the app cache directory.
-
-## Branding
-
-The launcher label is **PocketDriver**. Its vector adaptive icon has separate full-bleed background and foreground layers on a 108dp canvas, with a pocket/road symbol inside the central 66dp safe zone and a monochrome layer for themed icons. The application ID remains `com.example.wifibluetoothrecorder` so this can update an existing installation.
-
-The interface follows the system light/dark setting, with separate scan metrics, session cards, accessible controls, and a landscape map layout. Recording and map privacy details are available through the information controls.
+Recording points and cached tiles can be viewed without a network connection. **Load online tiles** shows a disclosure and asks for confirmation before contacting OpenStreetMap. Tile requests disclose the requested map area and IP address. PocketDriver draws observation points on the device. Downloaded tiles are stored in the private app cache. See the [PocketDriver Privacy Policy](app/src/main/assets/privacy-policy.html) for recording, export, and deletion details.
 
 ## Build and test
 
-Requirements: JDK 17, Android SDK API 35, Gradle 8.11.1 (wrapper JAR and configuration included). JVM Android API tests use Robolectric 4.14.1 with SDKs 26, 29, 33 and 35. Point `ANDROID_HOME` to the SDK or set `sdk.dir` in an untracked `local.properties`.
+Requirements are JDK 17, Android SDK API 36, and Gradle 8.11.1 (wrapper JAR and configuration included). JVM Android API tests use Robolectric 4.14.1 with SDKs 26, 29, 33 and 35. Point `ANDROID_HOME` to the SDK or set `sdk.dir` in an untracked `local.properties`.
 
 ```bash
 gradle :app:assembleDebug :app:testDebugUnitTest :app:assembleDebugAndroidTest
 # With a connected device/emulator:
 gradle :app:connectedDebugAndroidTest
+# To build the release bundle for signing:
+gradle :app:bundleRelease
 ```
 
 APK: `app/build/outputs/apk/debug/app-debug.apk`.
+
+Release AAB is written to `app/build/outputs/bundle/release/app-release.aab`. See the [Google Play submission draft](docs/google-play.md) for signing, declarations, and Data safety answers.
 
 There were no tests in the original repository. Local tests now cover Bluetooth payload/metadata encoding across Android API levels, TX-power sentinel handling, raw duplicate/unknown/truncated AD fields, permission revocation, size accounting with SQLite sidecars, cancellation/confirmation/rejected reset requests in a simulated system, and CSV escaping, elapsed time, session table validation, distance/date-line math, Wi-Fi cache deduplication, channel mapping, security classification, MAC manufacturer longest-prefix lookup and address validation, grouped observation identity/counts, coordinate validation, and measurement-time GPS correlation (delayed/out-of-order signals and GPS fixes, interpolation, date-line handling, timing gaps, invalid timestamps, wall-clock changes, bounded buffering and stop-time flushing). Android instrumentation tests cover actual encrypted database transactions, session isolation, both Bluetooth transports, coordinate handling, full/single/empty exports, concurrent export/writes, persisted observations after reopen, interrupted-session recovery, wrong-key rejection, Keystore wrapping, matched-location/timing metadata surviving CSV export, explicit handling of missing measurement timestamps, GPS-only database migration/count repair, grouped lists, filtered group maps, and the bundled vendor directory.
 
